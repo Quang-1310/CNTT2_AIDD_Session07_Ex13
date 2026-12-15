@@ -1,5 +1,6 @@
 import {createServer} from 'node:http';
 import {db} from './db.js';
+import {DEMO_OWNER, TRANSFER_RECIPIENTS} from '../people.js';
 
 const send = (response, status, body) => {
   response.writeHead(status, {'content-type': 'application/json; charset=utf-8'});
@@ -19,7 +20,43 @@ const BOOKING_SELECT = `
   JOIN rooms r ON r.id = b.room_id
 `;
 
-createServer(async (request, response) => {
+function transferBooking(id, recipient) {
+  db.exec('BEGIN IMMEDIATE');
+  let committed = false;
+  try {
+    const existing = db.prepare(`
+      SELECT * FROM bookings WHERE id = ? AND cancelled_at IS NULL
+    `).get(id);
+    if (!existing) return {status: 404, body: {error: 'Không tìm thấy lịch còn hiệu lực'}};
+    if (existing.owner !== DEMO_OWNER) {
+      return {status: 403, body: {error: 'Bạn chỉ có thể chuyển lịch của mình'}};
+    }
+
+    const conflict = db.prepare(`
+      SELECT id FROM bookings
+      WHERE owner = ? AND date = ? AND cancelled_at IS NULL
+        AND start_time < ? AND end_time > ?
+    `).get(recipient, existing.date, existing.end_time, existing.start_time);
+    if (conflict) {
+      return {status: 409, body: {error: `${recipient} đã có lịch trùng giờ`}};
+    }
+
+    db.prepare('UPDATE bookings SET cancelled_at = ? WHERE id = ?')
+      .run(new Date().toISOString(), id);
+    const inserted = db.prepare(`
+      INSERT INTO bookings (room_id, owner, title, date, start_time, end_time)
+      VALUES (?, ?, ?, ?, ?, ?)
+    `).run(existing.room_id, recipient, existing.title, existing.date, existing.start_time, existing.end_time);
+    const booking = db.prepare(`${BOOKING_SELECT} WHERE b.id = ?`).get(inserted.lastInsertRowid);
+    db.exec('COMMIT');
+    committed = true;
+    return {status: 200, body: {ok: true, booking}};
+  } finally {
+    if (!committed) db.exec('ROLLBACK');
+  }
+}
+
+const server = createServer(async (request, response) => {
   const url = new URL(request.url, 'http://localhost');
   if (request.method === 'GET' && url.pathname === '/api/rooms') {
     return send(response, 200, db.prepare('SELECT * FROM rooms').all());
@@ -62,6 +99,29 @@ createServer(async (request, response) => {
       return send(response, 404, {error: 'Không tìm thấy'});
     }
     return send(response, 200, {ok: true});
+  }
+  const transferMatch = url.pathname.match(/^\/api\/bookings\/(\d+)\/transfer$/);
+  if (request.method === 'PATCH' && transferMatch) {
+    const id = Number(transferMatch[1]);
+    let body;
+    try {
+      body = await readJson(request);
+    } catch {
+      return send(response, 400, {error: 'Thông tin chưa hợp lệ'});
+    }
+    if (!TRANSFER_RECIPIENTS.includes(body?.recipient)) {
+      return send(response, 400, {error: 'Vui lòng chọn đồng nghiệp hợp lệ'});
+    }
+    if (!Number.isSafeInteger(id)) {
+      return send(response, 404, {error: 'Không tìm thấy lịch còn hiệu lực'});
+    }
+    try {
+      const result = transferBooking(id, body.recipient);
+      return send(response, result.status, result.body);
+    } catch (error) {
+      console.error('Lỗi khi chuyển lịch:', error);
+      return send(response, 500, {error: 'Không thể chuyển lịch. Vui lòng thử lại.'});
+    }
   }
   const rescheduleMatch = url.pathname.match(/^\/api\/bookings\/(\d+)\/reschedule$/);
   if (request.method === 'PATCH' && rescheduleMatch) {
@@ -111,4 +171,8 @@ createServer(async (request, response) => {
     return send(response, 200, {ok: true, booking});
   }
   return send(response, 404, {error: 'Không tìm thấy'});
-}).listen(5191, () => console.log('API: http://localhost:5191'));
+});
+
+server.listen(Number(process.env.PORT ?? 5191), () => {
+  console.log(`API: http://localhost:${server.address().port}`);
+});

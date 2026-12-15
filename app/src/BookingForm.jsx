@@ -1,6 +1,7 @@
 import {useEffect, useState} from 'react';
+import {DEMO_OWNER} from '../people.js';
 
-const empty = {roomId: '1', owner: 'Nam', title: '', date: '2026-12-16', startTime: '09:00', endTime: '10:00'};
+const empty = {roomId: '1', owner: DEMO_OWNER, title: '', date: '2026-12-16', startTime: '09:00', endTime: '10:00'};
 
 export default function BookingForm({initialRoomId}) {
   const [rooms, setRooms] = useState([]);

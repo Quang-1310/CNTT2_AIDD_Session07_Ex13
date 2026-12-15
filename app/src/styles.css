@@ -151,7 +151,12 @@ select {
 
 .booking-actions {
   display: flex;
+  flex-wrap: wrap;
   gap: 8px;
+}
+
+.booking-owner-filter {
+  max-width: 220px;
 }
 
 .booking-edit-form {
